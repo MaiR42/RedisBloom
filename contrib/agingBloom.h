@@ -66,6 +66,11 @@ struct ageBloom_s {
     timeval lastTimestamp;    // Timestamp of the last operation (insert/query)
     timestamp_t currTime;     // Current time in milliseconds
     timestamp_t lastSlide;    // Time when last slide happened
+
+    // Logical clock support for deterministic stream replay.
+    bool logicalClockEnabled;
+    bool logicalClockInitialized;
+    timestamp_t logicalLastTime;
     
     blmSlice *slices;
 };
@@ -93,6 +98,8 @@ void APBF_destroy(ageBloom_t *apbf);
 void APBF_insert(ageBloom_t *apbf, const char *item, uint32_t itemlen);
 void APBF_insertTime(ageBloom_t *apbf, const char *item, uint32_t itemlen);
 void APBF_insertCount(ageBloom_t *apbf, const char *item, uint32_t itemlen);
+
+int APBF_setLogicalTime(ageBloom_t *apbf, timestamp_t timeMs);
 
 /*
  *  Check if an item exists in the filter.

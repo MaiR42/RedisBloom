@@ -252,6 +252,10 @@ static uint64_t predictSize(ageBloom_t *apbf, uint64_t targetGeneration) {
 // Increments time and records the timestamp of the last insertion.
 static void updateTimestamp(ageBloom_t *apbf) {
     assert(apbf);
+    // Do not use the wall clock when logical time is enabled.
+    if (apbf->logicalClockEnabled) {
+        return;
+    }
 
     timeval start = apbf->lastTimestamp;
     timeval end;
@@ -263,6 +267,36 @@ static void updateTimestamp(ageBloom_t *apbf) {
 
     apbf->currTime += millis;
     apbf->lastTimestamp = end;
+}
+
+// Advance the filter using an externally supplied logical timestamp.
+// Timestamps are expressed in milliseconds and must be monotonic.
+int APBF_setLogicalTime(ageBloom_t *apbf, timestamp_t timeMs) {
+    assert(apbf);
+
+    if (!apbf->logicalClockEnabled) {
+        apbf->logicalClockEnabled = true;
+        apbf->logicalClockInitialized = false;
+    }
+
+    // The first timestamp establishes the logical time origin.
+    if (!apbf->logicalClockInitialized) {
+        apbf->logicalLastTime = timeMs;
+        apbf->logicalClockInitialized = true;
+        return 0;
+    }
+
+    // Reject timestamps that move backwards.
+    if (timeMs < apbf->logicalLastTime) {
+        return -1;
+    }
+
+    // Advance the filter's internal clock.
+    apbf->currTime += timeMs - apbf->logicalLastTime;
+
+    apbf->logicalLastTime = timeMs;
+
+    return 0;
 }
 
 /*****************************************************************************/

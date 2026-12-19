@@ -66,7 +66,7 @@ static int parseCreateArgs(RedisModuleCtx *ctx, RedisModuleString **argv, int ar
     }
 
     if (argc == 6) {
-        if ((RedisModule_StringToLongLong(argv[5], timeSpan) != REDISMODULE_OK) || *capacity < 1) {
+        if ((RedisModule_StringToLongLong(argv[5], timeSpan) != REDISMODULE_OK) || *timeSpan < 1) {
             INNER_ERROR("APBF: invalid time span");
         }
     }
@@ -179,6 +179,97 @@ int rmAPBF_Query(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     return REDISMODULE_OK;
 }
 
+
+// Process one item using an externally supplied logical timestamp.
+//
+// APBF.CHECKADD key timestamp_ms item
+//
+// Returns:
+//   1: item is considered a duplicate.
+//   0: item is considered new and has been inserted.
+int rmAPBF_CheckAdd(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+    RedisModule_AutoMemory(ctx);
+
+    if (argc != 4) {
+        return RedisModule_WrongArity(ctx);
+    }
+
+    // Parse the logical timestamp in milliseconds.
+    long long timestampMs = 0;
+
+    if (RedisModule_StringToLongLong(argv[2], &timestampMs) != REDISMODULE_OK ||
+        timestampMs < 0) {
+        return RedisModule_ReplyWithError(
+            ctx,
+            "ERR timestamp must be a non-negative integer in milliseconds"
+        );
+    }
+
+    // Open the filter with write permissions because both
+    // the logical clock and the filter state can change.
+    int type = 0;
+    ageBloom_t *apbf = NULL;
+
+    if (GetAPBFKey(
+            ctx,
+            argv[1],
+            &apbf,
+            &type,
+            REDISMODULE_WRITE
+        ) != REDISMODULE_OK) {
+        return REDISMODULE_OK;
+    }
+
+    // This command is only valid for time-based filters.
+    if (type != APBF_TIME) {
+        return RedisModule_ReplyWithError(
+            ctx,
+            "ERR APBF.CHECKADD requires a TIME filter"
+        );
+    }
+
+    // Advance the logical clock before querying the item.
+    if (APBF_setLogicalTime(apbf, (timestamp_t)timestampMs) != 0) {
+        return RedisModule_ReplyWithError(
+            ctx,
+            "ERR logical timestamp must be monotonically increasing"
+        );
+    }
+
+    // Read the event without modifying its contents.
+    size_t itemLength = 0;
+
+    const char *item = RedisModule_StringPtrLen(
+        argv[3],
+        &itemLength
+    );
+
+    // Query the filter.
+    bool exists = APBF_query(
+        apbf,
+        item,
+        (uint32_t)itemLength
+    );
+
+    // Insert only when the filter reports the item as absent.
+    if (!exists) {
+        APBF_insertTime(
+            apbf,
+            item,
+            (uint32_t)itemLength
+        );
+    }
+
+    // The logical clock changes the filter state even when
+    // the item is already considered present.
+    RedisModule_ReplicateVerbatim(ctx);
+
+    RedisModule_ReplyWithLongLong(ctx, exists ? 1 : 0);
+
+    return REDISMODULE_OK;
+}
+
+
 int rmAPBF_Info(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     RedisModule_AutoMemory(ctx);
     if (argc != 2)
@@ -241,6 +332,10 @@ void APBFRdbSave(RedisModuleIO *io, void *obj) {
         RedisModule_SaveUnsigned(io, slice->timestamp);
         RedisModule_SaveStringBuffer(io, apbf->slices[i].data, apbf->slices[i].size / 8 + 1);
     }
+    // Logical clock state (encoding version 1).
+    RedisModule_SaveUnsigned(io, apbf->logicalClockEnabled ? 1 : 0);
+    RedisModule_SaveUnsigned(io, apbf->logicalClockInitialized ? 1 : 0);
+    RedisModule_SaveUnsigned(io, apbf->logicalLastTime);
 }
 
 void *APBFRdbLoad(RedisModuleIO *io, int encver) {
@@ -274,6 +369,22 @@ void *APBFRdbLoad(RedisModuleIO *io, int encver) {
         slice->hashIndex = RedisModule_LoadUnsigned(io);
         slice->timestamp = RedisModule_LoadUnsigned(io);
         slice->data = RedisModule_LoadStringBuffer(io, NULL);
+    }
+    // Load logical clock state if the RDB format supports it.
+    if (encver >= 1) {
+        apbf->logicalClockEnabled =
+            RedisModule_LoadUnsigned(io) != 0;
+
+        apbf->logicalClockInitialized =
+            RedisModule_LoadUnsigned(io) != 0;
+
+        apbf->logicalLastTime =
+            RedisModule_LoadUnsigned(io);
+    } else {
+        // Backward compatibility with encoding version 0.
+        apbf->logicalClockEnabled = false;
+        apbf->logicalClockInitialized = false;
+        apbf->logicalLastTime = 0;
     }
 
     return apbf;
@@ -311,6 +422,7 @@ int APBFModule_onLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     // Counting filter
     RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.reserve", rmAPBF_Create);
     RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.add", rmAPBF_Insert);
+    RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.checkadd", rmAPBF_CheckAdd);
     RMUtil_RegisterReadCmd(ctx, "apbf.exists", rmAPBF_Query);
     RMUtil_RegisterReadCmd(ctx, "apbf.info", rmAPBF_Info);
 

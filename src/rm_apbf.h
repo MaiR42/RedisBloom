@@ -5,7 +5,7 @@
 
 #define APBF_DEFAULT_LEVEL 4
 
-#define APBF_ENC_VER 0
+#define APBF_ENC_VER 1
 
 int APBFModule_onLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
 
