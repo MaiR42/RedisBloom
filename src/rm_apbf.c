@@ -270,6 +270,52 @@ int rmAPBF_CheckAdd(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
 }
 
 
+// Change the retention interval of a time-based filter at runtime.
+//
+// APBF.SETSPAN key span_ms
+//
+// Returns OK. Used by the adaptive controller of the study.
+int rmAPBF_SetSpan(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+    RedisModule_AutoMemory(ctx);
+
+    if (argc != 3) {
+        return RedisModule_WrongArity(ctx);
+    }
+
+    long long spanMs = 0;
+
+    if (RedisModule_StringToLongLong(argv[2], &spanMs) != REDISMODULE_OK ||
+        spanMs < 1) {
+        return RedisModule_ReplyWithError(
+            ctx,
+            "ERR time span must be a positive integer in milliseconds"
+        );
+    }
+
+    int type = 0;
+    ageBloom_t *apbf = NULL;
+
+    if (GetAPBFKey(ctx, argv[1], &apbf, &type, REDISMODULE_WRITE) != REDISMODULE_OK) {
+        return REDISMODULE_OK;
+    }
+
+    if (type != APBF_TIME) {
+        return RedisModule_ReplyWithError(
+            ctx,
+            "ERR APBF.SETSPAN requires a TIME filter"
+        );
+    }
+
+    if (APBF_setTimeSpan(apbf, (timestamp_t)spanMs) != 0) {
+        return RedisModule_ReplyWithError(ctx, "ERR invalid time span");
+    }
+
+    RedisModule_ReplicateVerbatim(ctx);
+
+    return RedisModule_ReplyWithSimpleString(ctx, "OK");
+}
+
+
 int rmAPBF_Info(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     RedisModule_AutoMemory(ctx);
     if (argc != 2)
@@ -423,6 +469,7 @@ int APBFModule_onLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.reserve", rmAPBF_Create);
     RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.add", rmAPBF_Insert);
     RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.checkadd", rmAPBF_CheckAdd);
+    RMUtil_RegisterWriteDenyOOMCmd(ctx, "apbf.setspan", rmAPBF_SetSpan);
     RMUtil_RegisterReadCmd(ctx, "apbf.exists", rmAPBF_Query);
     RMUtil_RegisterReadCmd(ctx, "apbf.info", rmAPBF_Info);
 

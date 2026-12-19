@@ -200,6 +200,12 @@ static uint64_t targetGenerationSize(ageBloom_t *apbf) {
     blmSlice *slices = apbf->slices;
 
     uint64_t tbs = slices[numHash - 1].timestamp - slices[numHash].timestamp; // time since last shift
+    // Several shifts can share the same millisecond (bursts, coarse logical
+    // timestamps). Avoid a division by zero that would make the target
+    // generation size degenerate.
+    if (tbs == 0) {
+        tbs = 1;
+    }
     double_t targetTime = (double_t) apbf->timeSpan / apbf->batches; // target time between shifts
 
     uint64_t generation = ceil((apbf->genSize * targetTime) / tbs);
@@ -295,6 +301,22 @@ int APBF_setLogicalTime(ageBloom_t *apbf, timestamp_t timeMs) {
     apbf->currTime += timeMs - apbf->logicalLastTime;
 
     apbf->logicalLastTime = timeMs;
+
+    return 0;
+}
+
+// Change the retention interval (time span) of a time-based filter.
+// The new span is expressed in milliseconds. Slices older than the new
+// span are ignored by queries immediately and retired on the next slide;
+// increasing the span keeps the slices that have not been retired yet.
+int APBF_setTimeSpan(ageBloom_t *apbf, timestamp_t timeSpanMs) {
+    assert(apbf);
+
+    if (timeSpanMs < 1) {
+        return -1;
+    }
+
+    apbf->timeSpan = timeSpanMs;
 
     return 0;
 }

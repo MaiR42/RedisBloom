@@ -100,6 +100,7 @@ void APBF_insertTime(ageBloom_t *apbf, const char *item, uint32_t itemlen);
 void APBF_insertCount(ageBloom_t *apbf, const char *item, uint32_t itemlen);
 
 int APBF_setLogicalTime(ageBloom_t *apbf, timestamp_t timeMs);
+int APBF_setTimeSpan(ageBloom_t *apbf, timestamp_t timeSpanMs);
 
 /*
  *  Check if an item exists in the filter.
